@@ -4,6 +4,7 @@ use super::pci::{Capabilities, Identity};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Read,
+    OpaqueHost,
     Chain,
     Duplicate(u16),
     Version(u16),
@@ -28,6 +29,7 @@ pub struct Extensions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExtensionSummary {
     pub conventional_only: usize,
+    pub opaque_hosts: usize,
     pub known_enabled: usize,
     pub unknown: usize,
 }
@@ -62,15 +64,25 @@ pub enum ConfigSpace {
     Unknown,
     ConventionalOnly,
     Extended,
+    OpaqueHost,
 }
 /// Conventional metadata determines whether an extended-capability read applies.
 pub fn capture_configuration(
     bytes: Result<[u8; 256], Error>,
-    read: impl FnMut(usize) -> Result<u32, Error>,
+    mut read: impl FnMut(usize) -> Result<u32, Error>,
 ) -> ExtensionSnapshot {
     let space = bytes.and_then(|bytes| configuration_space(&bytes));
     match space {
         Ok(ConfigSpace::Extended) => capture_extensions(read),
+        Ok(ConfigSpace::OpaqueHost) => {
+            let value = read(0x100);
+            ExtensionSnapshot {
+                space: ConfigSpace::OpaqueHost,
+                result: Err(value.err().unwrap_or(Error::OpaqueHost)),
+                raw100: Some(value),
+                last_read: Some((0x100, value)),
+            }
+        }
         other => ExtensionSnapshot {
             space: other.unwrap_or(ConfigSpace::Unknown),
             result: other.map(|_| Extensions::default()),
@@ -84,7 +96,7 @@ fn configuration_space(bytes: &[u8; 256]) -> Result<ConfigSpace, Error> {
         .map_err(|_| Error::Chain)?
         .ok_or(Error::Chain)?;
     let caps = Capabilities::parse(bytes).map_err(|_| Error::Chain)?;
-    let mut extended = identity.class == 6 && identity.subclass == 0;
+    let mut extended = false;
     for cap in caps.entries() {
         if cap.id == 0x10 {
             extended = true;
@@ -104,6 +116,8 @@ fn configuration_space(bytes: &[u8; 256]) -> Result<ConfigSpace, Error> {
     }
     Ok(if extended {
         ConfigSpace::Extended
+    } else if identity.class == 6 && identity.subclass == 0 {
+        ConfigSpace::OpaqueHost
     } else {
         ConfigSpace::ConventionalOnly
     })

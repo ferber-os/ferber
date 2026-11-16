@@ -283,8 +283,8 @@ fn conventional_fch_functions_never_read_extended_configuration() {
 #[test]
 fn host_pcie_and_pcix_classification_preserves_unknown_and_enabled_state() {
     let host = capture_configuration(Ok(conventional(6, 0, 0x14d8)), |_| Ok(0x14d81022));
-    assert_eq!(host.space, ConfigSpace::Extended);
-    assert_eq!(host.result, Err(Error::Chain));
+    assert_eq!(host.space, ConfigSpace::OpaqueHost);
+    assert_eq!(host.result, Err(Error::OpaqueHost));
     assert_eq!(host.raw100, Some(Ok(0x14d81022)));
     let mut pcie = conventional(2, 0, 1);
     capability(&mut pcie, 0x10, 0x40);
@@ -366,4 +366,30 @@ fn qemu_iommu_dummy_msi_overlap_remains_unknown() {
         capture_configuration(Ok(bytes), |_| panic!("extended read after overlapping MSI"));
     assert_eq!(observed.space, ConfigSpace::Unknown);
     assert_eq!(observed.result, Err(Error::Chain));
+}
+
+#[test]
+fn opaque_host_is_one_raw_read_not_a_capability_walk() {
+    for value in [Ok(0x14d81022), Ok(0), Err(Error::Read)] {
+        let mut reads = Vec::new();
+        let observed = capture_configuration(Ok(conventional(6, 0, 0x14d8)), |at| {
+            reads.push(at);
+            value
+        });
+        assert_eq!(reads, [0x100]);
+        assert_eq!(observed.space, ConfigSpace::OpaqueHost);
+        assert_eq!(observed.raw100, Some(value));
+        assert_eq!(
+            observed.result,
+            Err(value.err().unwrap_or(Error::OpaqueHost))
+        );
+        let mut summary = ExtensionSummary::default();
+        summary.record(observed.result);
+        assert!(!summary.complete());
+    }
+    let mut host = conventional(6, 0, 0x14d8);
+    capability(&mut host, 0x10, 0x40);
+    let observed = capture_configuration(Ok(host), |_| Ok(0));
+    assert_eq!(observed.space, ConfigSpace::Extended);
+    assert!(observed.result.is_ok());
 }
