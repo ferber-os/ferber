@@ -13,7 +13,7 @@ log_ok() {
         ! rg -qi '\[FERBER_TEST\].*: FAIL' "$log"
     else
         case "$expected" in
-            extensions) marker='[FERBER_TEST] iommu_inventory: FAIL (PCI extension snapshot)' ;;
+            extensions) marker='[FERBER_TEST] iommu_inventory: FAIL (opaque host configuration)' ;;
             no-ivrs) marker='[FERBER_TEST] iommu_inventory: FAIL (IVRS)' ;;
             resource) marker='[FERBER_TEST] xhci_resource: FAIL' ;;
             *) return 1 ;;
@@ -28,6 +28,14 @@ log_ok() {
             ! rg '^\[FERBER_TEST\]' "$log" | rg -Fvx "$marker" >/dev/null
         fi
     fi
+}
+qemu_preflight_ok() {
+    local log=$1
+    [[ $(rg -c '^\[ready\] preflight ' "$log") == 1 ]] || return 1
+    rg -q '^\[ready\] preflight 0000:0018 CONTROL 0x0 STATUS 0x0 EFR 0x[0-9a-f]+$' "$log" || return 1
+    [[ $(rg -Fxc '[ready] rejected CONTROL 0x0 STATUS 0x0 missing-IASup 0 missing-SMI-filter 1' "$log") == 1 ]] || return 1
+    rg -Fxq '[ready] unit locked-valid-SMI-filters 0' "$log" || return 1
+    ! rg -Fq 'no observed register rejection' "$log"
 }
 if [[ ${1:-} == --self-test ]]; then
     test_dir=$(mktemp -d /tmp/ferber-readiness-log.XXXXXX)
@@ -53,10 +61,21 @@ if [[ ${1:-} == --self-test ]]; then
     if log_ok "$test_dir/log" resource; then exit 1; fi
     : > "$test_dir/log"
     if log_ok "$test_dir/log" blocked || log_ok "$test_dir/log" resource; then exit 1; fi
-    printf '[ready] UNKNOWN 0000:00:03.0 Chain no-read-context\n[FERBER_TEST] iommu_inventory: FAIL (PCI extension snapshot)\n[FERBER_TEST] iommu_readiness: BLOCKED\n' > "$test_dir/log"
+    printf '[ready] UNKNOWN 0000:00:03.0 Chain no-read-context\n[FERBER_TEST] iommu_inventory: FAIL (opaque host configuration)\n[FERBER_TEST] iommu_readiness: BLOCKED\n' > "$test_dir/log"
     log_ok "$test_dir/log" extensions
     printf '[FERBER_TEST] iommu_inventory: PASS\n' >> "$test_dir/log"
     if log_ok "$test_dir/log" extensions; then exit 1; fi
+    printf '[ready] preflight 0000:0018 CONTROL 0x0 STATUS 0x0 EFR 0x29d3\n[ready] rejected CONTROL 0x0 STATUS 0x0 missing-IASup 0 missing-SMI-filter 1\n[ready] unit locked-valid-SMI-filters 0\n' > "$test_dir/preflight"
+    qemu_preflight_ok "$test_dir/preflight"
+    for pattern in 'preflight ' 'rejected CONTROL' 'unit locked-valid'; do
+        rg -Fv "$pattern" "$test_dir/preflight" > "$test_dir/log"
+        if qemu_preflight_ok "$test_dir/log"; then exit 1; fi
+    done
+    sed 's/rejected CONTROL 0x0/rejected CONTROL 0x40/' "$test_dir/preflight" > "$test_dir/log"
+    if qemu_preflight_ok "$test_dir/log"; then exit 1; fi
+    cp "$test_dir/preflight" "$test_dir/log"
+    echo '[ready] no observed register rejection; enforcement and takeover unproved' >> "$test_dir/log"
+    if qemu_preflight_ok "$test_dir/log"; then exit 1; fi
     echo 'IOMMU readiness log checks passed'
     exit
 fi
@@ -104,8 +123,10 @@ for scenario in present missing duplicate no-ivrs; do
         exit 1
     fi
     if [[ $scenario == present ]]; then
+        qemu_preflight_ok "$log"
+        rg -q '^\[ready\] UNKNOWN 0000:00:00.0 OpaqueHost offset=0x100 ' "$log"
         rg -Fxq '[ready] UNKNOWN 0000:00:03.0 Chain no-read-context' "$log"
-        rg -q 'conventional-only [1-9][0-9]* known-extensions-on 0 unknown-extensions 1$' "$log"
+        rg -q 'conventional-only [1-9][0-9]* opaque-hosts 1 known-extensions-on 0 unknown-extensions 2$' "$log"
     fi
     echo "IOMMU readiness smoke passed: $scenario"
 done

@@ -93,6 +93,20 @@ impl Command {
 pub const CONTROL: usize = 0x18;
 pub const EXTENDED_FEATURES: usize = 0x30;
 pub const IASUP: u64 = 1 << 6;
+/// Existing activation policy, not a register's architectural writable-bit mask.
+pub const fn rejected_control_bits(control: u64) -> u64 {
+    control & !(1 << 10)
+}
+pub const fn rejected_status_bits(status: u64) -> u64 {
+    status & 0x18
+}
+pub const fn supports_invalidate_all(features: u64) -> bool {
+    features & IASUP != 0
+}
+pub const fn supports_smi_filter(features: u64) -> bool {
+    (features >> 16) & 3 == 1 && (features >> 18) & 7 <= 4
+}
+
 pub const COMPLETION_TIMEOUT_US: u64 = 1_000_000;
 pub const STATUS: usize = 0x2020;
 pub const COMMAND_HEAD: usize = 0x2000;
@@ -180,15 +194,17 @@ impl<H: Hardware> Engine<H> {
         if self.enabled || self.poisoned {
             return Err(Error::Busy);
         }
-        if self.hardware.read_register(CONTROL)? & !(1 << 10) != 0
-            || self.hardware.read_register(STATUS)? & 0x18 != 0
+        if rejected_control_bits(self.hardware.read_register(CONTROL)?) != 0
+            || rejected_status_bits(self.hardware.read_register(STATUS)?) != 0
         {
             return Err(Error::Busy);
         }
         // SMIs bypass DTE interrupt controls. Reject units without an enforceable filter.
         let features = self.hardware.read_register(EXTENDED_FEATURES)?;
         let count = (features >> 18) & 7;
-        if features & IASUP == 0 || require_smi_filter && ((features >> 16) & 3 != 1 || count > 4) {
+        if !supports_invalidate_all(features)
+            || require_smi_filter && !supports_smi_filter(features)
+        {
             return Err(Error::Invalid);
         }
         for index in 0..if require_smi_filter {
@@ -473,4 +489,13 @@ impl<H: Hardware> Engine<H> {
         }
         result
     }
+}
+
+/// Static evidence only; this does not establish ownership or filter enforcement.
+pub fn register_preflight_clear(control: u64, status: u64, features: u64, locked: usize) -> bool {
+    locked == 0
+        && rejected_control_bits(control) == 0
+        && rejected_status_bits(status) == 0
+        && supports_invalidate_all(features)
+        && supports_smi_filter(features)
 }

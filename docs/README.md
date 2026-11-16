@@ -28,7 +28,8 @@ rules matter when constructing programs or reviewing kernel changes.
   [device authority](reference/device-abi.md),
   [USB controller handoff diagnostic](reference/xhci-handoff.md),
   [QEMU DMA isolation diagnostic](reference/iommu-diagnostic.md),
-  [physical IOMMU readiness diagnostic](reference/iommu-readiness.md).
+  [physical IOMMU readiness diagnostic](reference/iommu-readiness.md),
+  [physical takeover requirements](reference/physical-takeover.md).
 - Program startup: [ELF loading](reference/elf-loading.md),
   [startup record](reference/userspace-startup.md),
   [task construction](reference/task-creation.md), [init](reference/init.md).

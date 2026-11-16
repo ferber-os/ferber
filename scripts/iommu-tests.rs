@@ -495,3 +495,68 @@ fn emulator_enable_failure_keeps_retention_signal_and_poison() {
     assert!(engine.enabled() && engine.poisoned());
     assert_eq!(engine.map(0x1000, &[0x2000], 3, 7), Err(Error::Fault));
 }
+
+#[test]
+fn preflight_predicates_match_activation_policy() {
+    assert_eq!(rejected_control_bits(0), 0);
+    assert_eq!(rejected_control_bits(1 << 10), 0);
+    assert_eq!(rejected_control_bits(0x2200_0000_0440), 0x2200_0000_0040);
+    for bit in 0..64 {
+        assert_eq!(rejected_control_bits(1 << bit) != 0, bit != 10);
+        assert_eq!(rejected_status_bits(1 << bit) != 0, matches!(bit, 3 | 4));
+    }
+    assert!(!supports_invalidate_all(0));
+    assert!(supports_invalidate_all(IASUP));
+    for kind in 0..4 {
+        for count in 0..8 {
+            assert_eq!(
+                supports_smi_filter((kind << 16) | (count << 18)),
+                kind == 1 && count <= 4
+            );
+        }
+    }
+}
+
+#[test]
+fn register_preflight_rejects_without_writes_and_keeps_error_precedence() {
+    // Busy register state wins even if all capability checks would also fail.
+    for (control, status) in [(0x2200_0000_0440, 0), (0, 8), (0, 16), (1, 24)] {
+        let hardware = Mock::new();
+        hardware.registers[CONTROL / 8].set(control);
+        hardware.registers[STATUS / 8].set(status);
+        hardware.registers[EXTENDED_FEATURES / 8].set(0);
+        let mut engine = Engine::new(hardware);
+        assert_eq!(unsafe { engine.enable() }, Err(Error::Busy));
+        assert_eq!(engine.hardware().writes.get(), 0);
+        assert!(!engine.enabled());
+    }
+    for features in [
+        0,
+        IASUP,
+        1 << 16,
+        IASUP | (2 << 16),
+        IASUP | (1 << 16) | (5 << 18),
+    ] {
+        let hardware = Mock::new();
+        hardware.registers[EXTENDED_FEATURES / 8].set(features);
+        let mut engine = Engine::new(hardware);
+        assert_eq!(unsafe { engine.enable() }, Err(Error::Invalid));
+        assert_eq!(engine.hardware().writes.get(), 0);
+    }
+    let hardware = Mock::new();
+    hardware.registers[CONTROL / 8].set(1 << 10);
+    let mut engine = Engine::new(hardware);
+    unsafe {
+        engine.enable().unwrap();
+    }
+}
+
+#[test]
+fn locked_filter_never_reports_clear_static_preflight() {
+    let features = (1 << 6) | (1 << 16);
+    assert!(register_preflight_clear(0, 0, features, 0));
+    assert!(!register_preflight_clear(0, 0, features, 1));
+    assert!(!register_preflight_clear(0x220000000440, 0, features, 0));
+    assert!(!register_preflight_clear(0, 0x18, features, 0));
+    assert!(!register_preflight_clear(0, 0, 0, 0));
+}

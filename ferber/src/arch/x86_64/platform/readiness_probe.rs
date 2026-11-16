@@ -1,4 +1,5 @@
 //! Read-only physical takeover observations. This path never activates an IOMMU.
+use super::iommu::encoding as activation;
 use super::{live_pci, mmio::MmioMapper, pci, Discovery};
 use crate::boot_info::BootInfo;
 use alloc::vec::Vec;
@@ -128,6 +129,9 @@ unsafe fn probe(info: &BootInfo) -> Result<(), &'static str> {
             |at| function.read32(at).map_err(|_| observations::Error::Read),
         );
         extensions_summary.record(extensions.result);
+        if extensions.space == observations::ConfigSpace::OpaqueHost {
+            extensions_summary.opaque_hosts += 1;
+        }
         if extensions.space == observations::ConfigSpace::ConventionalOnly {
             extensions_summary.conventional_only += 1;
         }
@@ -221,6 +225,7 @@ unsafe fn probe(info: &BootInfo) -> Result<(), &'static str> {
             }
         }
     }
+    let mut unit_snapshots = Vec::new();
     let mut active_units = 0;
     let mut missing_smi = 0;
     let mut missing_invalidate = 0;
@@ -254,10 +259,14 @@ unsafe fn probe(info: &BootInfo) -> Result<(), &'static str> {
         if control & 1 != 0 || status & 0x18 != 0 {
             active_units += 1;
         }
-        if features & (1 << 6) == 0 {
+        unit_snapshots
+            .try_reserve(1)
+            .map_err(|_| "unit snapshot quota")?;
+        let mut unit_locked_smi = 0;
+        if !activation::supports_invalidate_all(features) {
             missing_invalidate += 1;
         }
-        if (features >> 16) & 3 != 1 || (features >> 18) & 7 > 4 {
+        if !activation::supports_smi_filter(features) {
             missing_smi += 1;
         } else {
             for index in 0..(1usize << ((features >> 18) & 7)) {
@@ -266,9 +275,18 @@ unsafe fn probe(info: &BootInfo) -> Result<(), &'static str> {
                     .map_err(|_| "SMI filter snapshot")?;
                 if filter & (3 << 16) == 3 << 16 {
                     locked_smi_allow += 1;
+                    unit_locked_smi += 1;
                 }
             }
         }
+        unit_snapshots.push((
+            unit.segment,
+            unit.device,
+            control,
+            status,
+            features,
+            unit_locked_smi,
+        ));
         crate::kprintln!(
             "[ready] unit {:04x}:{:04x} control {:#x} status {:#x} features {:#x}",
             unit.segment,
@@ -291,11 +309,12 @@ unsafe fn probe(info: &BootInfo) -> Result<(), &'static str> {
         selected_path.ok_or("missing selected routing snapshot")?
     );
     crate::kprintln!(
-        "[ready] functions {} structural-uncovered {} BME {} conventional-only {} known-extensions-on {} unknown-extensions {}",
+        "[ready] functions {} structural-uncovered {} BME {} conventional-only {} opaque-hosts {} known-extensions-on {} unknown-extensions {}",
         snapshots.len(),
         uncovered,
         bus_mastering,
         extensions_summary.conventional_only,
+        extensions_summary.opaque_hosts,
         extensions_summary.known_enabled,
         extensions_summary.unknown
     );
@@ -304,11 +323,39 @@ unsafe fn probe(info: &BootInfo) -> Result<(), &'static str> {
         "[ready] firmware-locked valid SMI filters {}",
         locked_smi_allow
     );
+    for &(segment, device, control, status, features, locked) in &unit_snapshots {
+        crate::kprintln!(
+            "[ready] preflight {:04x}:{:04x} CONTROL {:#x} STATUS {:#x} EFR {:#x}",
+            segment,
+            device,
+            control,
+            status,
+            features
+        );
+        let control_rejected = activation::rejected_control_bits(control);
+        let status_rejected = activation::rejected_status_bits(status);
+        crate::kprintln!(
+            "[ready] rejected CONTROL {:#x} STATUS {:#x} missing-IASup {} missing-SMI-filter {}",
+            control_rejected,
+            status_rejected,
+            u8::from(!activation::supports_invalidate_all(features)),
+            u8::from(!activation::supports_smi_filter(features))
+        );
+        crate::kprintln!("[ready] unit locked-valid-SMI-filters {}", locked);
+        if activation::register_preflight_clear(control, status, features, locked) {
+            crate::kprintln!(
+                "[ready] no observed register rejection; enforcement and takeover unproved"
+            );
+        }
+    }
     for snapshot in &snapshots {
         print_unknown(snapshot.function, &snapshot.extensions);
     }
     if invalid_paths != 0 {
         return Err("invalid or unsupported bridge ancestry");
+    }
+    if extensions_summary.opaque_hosts != 0 {
+        return Err("opaque host configuration");
     }
     if !extensions_summary.complete() {
         return Err("PCI extension snapshot");
