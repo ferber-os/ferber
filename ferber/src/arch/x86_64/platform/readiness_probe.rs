@@ -332,7 +332,7 @@ unsafe fn probe(info: &BootInfo) -> Result<(), &'static str> {
             status,
             features
         );
-        let control_rejected = activation::rejected_control_bits(control);
+        let control_rejected = activation::rejected_control_bits(control, features);
         let status_rejected = activation::rejected_status_bits(status);
         crate::kprintln!(
             "[ready] rejected CONTROL {:#x} STATUS {:#x} missing-IASup {} missing-SMI-filter {}",

@@ -39,12 +39,27 @@ The report uses the same predicates as the engine for CONTROL/STATUS rejection,
 Invalidate-All support and production SMI filter capability. `active-units 0`
 only describes selected activity bits; it is not activation eligibility.
 
-The historical MSI CONTROL snapshot `0x220000000440` has bits 6, 10, 41 and 45
-set. Current engine policy permits only bit 10 on entry, so the rejected mask is
-`0x220000000040`. These are numeric bit positions, not asserted register meanings.
-Their individual meanings and any permissible transition need verification against
-the applicable AMD register specification before changing policy. No bits are
-cleared or normalized by this diagnostic.
+AMD 48882 revision 3.10, page 212, identifies CONTROL bit 41 as `BlkStopMrkEn`
+and bit 45 as `EPHEn`. The former drops PPR stop markers and defaults to enabled
+when supported (§2.6.4.5, page 183). The latter enables enhanced peripheral page
+request handling. Their support flags are EFR bits 44 and 50 respectively. These
+configuration bits alone do not establish that translation or PPR processing is
+running.
+
+The MSI snapshot CONTROL `0x220000000400`, STATUS `0`, EFR
+`0x246577efa2254afa` advertises both features. The engine accepts these two bits
+only with their respective support flags and preserves their initial values in
+its activation write. It does not turn on an initially clear feature. PPR
+processing, logging and interrupts remain disabled; no PRI/ATS/PASID support is
+introduced. Readback must retain the requested bits or activation is poisoned
+with backing retained. All other entry restrictions remain in force.
+
+The older CONTROL `0x220000000440` additionally sets bit 6, part of the
+invalidation timeout field. That snapshot still fails entry policy with rejected
+mask `0x40`; this patch does not establish a timeout-field transition policy.
+The read-only diagnostic never clears or normalizes either snapshot. Passing
+these static predicates does not resolve opaque host configuration or authorize
+physical takeover.
 
 IASup and SMI filter presence do not prove enforcement. Activation must perform
 its existing filter writes and readback checks; firmware-locked valid entries are
@@ -82,6 +97,11 @@ are separate work; no support is implied by the existence of the AMD engine.
 
 AMD's IOMMU register and activation rules are specified in
 [48882](https://docs.amd.com/v/u/en-US/48882_3.11_IOMMU_PUB).
+The CONTROL definitions above were checked against the AMD-authored
+[revision 3.10, February 2025](https://kib.kiev.ua/x86docs/AMD/IOMMU/48882-3.10.pdf),
+pages 183, 212–214 and 219–220. Linux also conditionally enables `EPHEn` when
+`EPHSup` is advertised in its
+[AMD IOMMU initialization](https://github.com/torvalds/linux/blob/master/drivers/iommu/amd/init.c).
 Configuration extent must be distinguished from capability format:
 [Linux size discovery](https://github.com/torvalds/linux/blob/master/drivers/pci/probe.c),
 [pciutils capability display](https://github.com/pciutils/pciutils/blob/master/ls-caps.c)

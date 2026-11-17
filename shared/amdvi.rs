@@ -93,9 +93,23 @@ impl Command {
 pub const CONTROL: usize = 0x18;
 pub const EXTENDED_FEATURES: usize = 0x30;
 pub const IASUP: u64 = 1 << 6;
+pub const BLK_STOP_MARK_SUP: u64 = 1 << 44;
+pub const EPH_SUP: u64 = 1 << 50;
+pub const BLK_STOP_MARK_EN: u64 = 1 << 41;
+pub const EPH_EN: u64 = 1 << 45;
+/// AMD 48882 rev 3.10, pp. 183, 212: preserve supported PPR handling
+/// configuration without enabling PPR processing or its log.
+pub const fn preserved_control_bits(control: u64, features: u64) -> u64 {
+    control
+        & (if features & BLK_STOP_MARK_SUP != 0 {
+            BLK_STOP_MARK_EN
+        } else {
+            0
+        } | if features & EPH_SUP != 0 { EPH_EN } else { 0 })
+}
 /// Existing activation policy, not a register's architectural writable-bit mask.
-pub const fn rejected_control_bits(control: u64) -> u64 {
-    control & !(1 << 10)
+pub const fn rejected_control_bits(control: u64, features: u64) -> u64 {
+    control & !((1 << 10) | preserved_control_bits(control, features))
 }
 pub const fn rejected_status_bits(status: u64) -> u64 {
     status & 0x18
@@ -194,13 +208,18 @@ impl<H: Hardware> Engine<H> {
         if self.enabled || self.poisoned {
             return Err(Error::Busy);
         }
-        if rejected_control_bits(self.hardware.read_register(CONTROL)?) != 0
+        let initial_control = self.hardware.read_register(CONTROL)?;
+        // Reject unrelated state before reading support for the two baseline features.
+        if rejected_control_bits(initial_control, BLK_STOP_MARK_SUP | EPH_SUP) != 0
             || rejected_status_bits(self.hardware.read_register(STATUS)?) != 0
         {
             return Err(Error::Busy);
         }
         // SMIs bypass DTE interrupt controls. Reject units without an enforceable filter.
         let features = self.hardware.read_register(EXTENDED_FEATURES)?;
+        if rejected_control_bits(initial_control, features) != 0 {
+            return Err(Error::Busy);
+        }
         let count = (features >> 18) & 7;
         if !supports_invalidate_all(features)
             || require_smi_filter && !supports_smi_filter(features)
@@ -268,11 +287,11 @@ impl<H: Hardware> Engine<H> {
         self.hardware.fence();
         // Once this write is attempted the caller must retain buffers even on error.
         self.enabled = true;
-        let control = if require_smi_filter {
+        let control = (if require_smi_filter {
             ENABLE
         } else {
             ENABLE & !((1 << 22) | (1 << 24))
-        };
+        }) | preserved_control_bits(initial_control, features);
         let result = self
             .hardware
             .write_register(CONTROL, control)
@@ -494,7 +513,7 @@ impl<H: Hardware> Engine<H> {
 /// Static evidence only; this does not establish ownership or filter enforcement.
 pub fn register_preflight_clear(control: u64, status: u64, features: u64, locked: usize) -> bool {
     locked == 0
-        && rejected_control_bits(control) == 0
+        && rejected_control_bits(control, features) == 0
         && rejected_status_bits(status) == 0
         && supports_invalidate_all(features)
         && supports_smi_filter(features)

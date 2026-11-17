@@ -498,11 +498,11 @@ fn emulator_enable_failure_keeps_retention_signal_and_poison() {
 
 #[test]
 fn preflight_predicates_match_activation_policy() {
-    assert_eq!(rejected_control_bits(0), 0);
-    assert_eq!(rejected_control_bits(1 << 10), 0);
-    assert_eq!(rejected_control_bits(0x2200_0000_0440), 0x2200_0000_0040);
+    assert_eq!(rejected_control_bits(0, 0), 0);
+    assert_eq!(rejected_control_bits(1 << 10, 0), 0);
+    assert_eq!(rejected_control_bits(0x2200_0000_0440, 0), 0x2200_0000_0040);
     for bit in 0..64 {
-        assert_eq!(rejected_control_bits(1 << bit) != 0, bit != 10);
+        assert_eq!(rejected_control_bits(1 << bit, 0) != 0, bit != 10);
         assert_eq!(rejected_status_bits(1 << bit) != 0, matches!(bit, 3 | 4));
     }
     assert!(!supports_invalidate_all(0));
@@ -559,4 +559,70 @@ fn locked_filter_never_reports_clear_static_preflight() {
     assert!(!register_preflight_clear(0x220000000440, 0, features, 0));
     assert!(!register_preflight_clear(0, 0x18, features, 0));
     assert!(!register_preflight_clear(0, 0, 0, 0));
+}
+
+#[test]
+fn supported_control_baseline_is_preserved_without_enabling_ppr() {
+    for baseline in [0, BLK_STOP_MARK_EN, EPH_EN, BLK_STOP_MARK_EN | EPH_EN] {
+        for support in [0, BLK_STOP_MARK_SUP, EPH_SUP, BLK_STOP_MARK_SUP | EPH_SUP] {
+            for emulator in [false, true] {
+                let hardware = Mock::new();
+                let features = hardware.registers[EXTENDED_FEATURES / 8].get() | support;
+                hardware.registers[EXTENDED_FEATURES / 8].set(features);
+                hardware.registers[CONTROL / 8].set(baseline | (1 << 10));
+                let accepted = (baseline & (1 << 41) == 0 || support & (1 << 44) != 0)
+                    && (baseline & (1 << 45) == 0 || support & (1 << 50) != 0);
+                assert_eq!(rejected_control_bits(baseline, features) == 0, accepted);
+                assert_eq!(register_preflight_clear(baseline, 0, features, 0), accepted);
+                let mut engine = Engine::new(hardware);
+                let result = unsafe {
+                    if emulator {
+                        engine.enable_qemu_dma_probe()
+                    } else {
+                        engine.enable()
+                    }
+                };
+                if !accepted {
+                    assert_eq!(result, Err(Error::Busy));
+                    assert_eq!(engine.hardware().writes.get(), 0);
+                    assert!(!engine.enabled());
+                    continue;
+                }
+                result.unwrap();
+                let expected = baseline
+                    | if emulator {
+                        ENABLE & !((1 << 22) | (1 << 24))
+                    } else {
+                        ENABLE
+                    };
+                assert_eq!(engine.hardware().read_register(CONTROL), Ok(expected));
+                assert_eq!(expected & ((1 << 13) | (1 << 14) | (1 << 15)), 0);
+            }
+        }
+    }
+    let features = 0x2465_77ef_a225_4afa;
+    assert_eq!(rejected_control_bits(0x2200_0000_0400, features), 0);
+    assert_eq!(rejected_control_bits(0x2200_0000_0440, features), 1 << 6);
+    for bit in 0..64 {
+        assert_eq!(
+            rejected_control_bits(1 << bit, features) != 0,
+            !matches!(bit, 10 | 41 | 45)
+        );
+    }
+}
+
+#[test]
+fn lost_preserved_control_bit_poisoned_after_activation_attempt() {
+    for baseline in [BLK_STOP_MARK_EN, EPH_EN] {
+        let mut hardware = Mock::new();
+        let features =
+            hardware.registers[EXTENDED_FEATURES / 8].get() | BLK_STOP_MARK_SUP | EPH_SUP;
+        hardware.registers[EXTENDED_FEATURES / 8].set(features);
+        hardware.registers[CONTROL / 8].set(baseline);
+        hardware.blocked_control = baseline;
+        let mut engine = Engine::new(hardware);
+        assert_eq!(unsafe { engine.enable() }, Err(Error::Fault));
+        assert!(engine.enabled() && engine.poisoned());
+        assert!(engine.hardware().commands.is_empty());
+    }
 }
