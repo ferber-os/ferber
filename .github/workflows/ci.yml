@@ -59,6 +59,11 @@ jobs:
             (cd boot/uefi && cargo +nightly clippy --release --target x86_64-unknown-uefi --features "$feature" -- -D warnings)
           done
 
+      - name: Clippy (PCI configuration comparison)
+        run: |
+          (cd ferber && cargo clippy --target x86_64-unknown-none --features pci-config-probe -- -D warnings)
+          (cd boot/uefi && cargo +nightly clippy --release --target x86_64-unknown-uefi --features pci-config-probe -- -D warnings)
+
       - name: Clippy (IOMMU readiness profiles)
         working-directory: ferber
         run: |
@@ -90,13 +95,14 @@ jobs:
 
       - name: Check smoke scripts
         run: |
-          for script in scripts/riscv-smoke.sh scripts/x86-smoke.sh scripts/x86-preview.sh scripts/smoke-log.sh scripts/build-iso.sh scripts/x86-iso-smoke.sh scripts/memory-tests.sh scripts/channel-tests.sh scripts/build-user-elf.sh scripts/build-user.sh scripts/build-init-test.sh scripts/init-protocol-tests.sh scripts/elf-tests.sh scripts/elf-load-tests.sh scripts/uefi-payload-tests.sh scripts/vmo-core-tests.sh scripts/vmo-syscall-tests.sh scripts/riscv-paging-tests.sh scripts/x86-paging-tests.sh scripts/job-accounting-tests.sh scripts/task-tests.sh scripts/scheduler-tests.sh scripts/boot-bundle-tests.sh scripts/build-init-bundle.sh scripts/initramfs.sh scripts/initramfs-tests.sh scripts/platform-tests.sh scripts/device-tests.sh scripts/iommu-tests.sh scripts/terminal-tests.sh scripts/console-tests.sh scripts/console-client-tests.sh scripts/irq-notification-tests.sh scripts/build-xhci-handoff.sh scripts/xhci-handoff-smoke.sh scripts/xhci-handoff-tests.sh scripts/build-iommu-probe.sh scripts/build-qemu-dma.sh scripts/iommu-smoke.sh scripts/amdvi-eligibility-tests.sh scripts/build-iommu-readiness.sh scripts/iommu-readiness-smoke.sh scripts/pci-readiness-tests.sh scripts/pci-config-tests.sh; do
+          for script in scripts/riscv-smoke.sh scripts/x86-smoke.sh scripts/x86-preview.sh scripts/smoke-log.sh scripts/build-iso.sh scripts/x86-iso-smoke.sh scripts/memory-tests.sh scripts/channel-tests.sh scripts/build-user-elf.sh scripts/build-user.sh scripts/build-init-test.sh scripts/init-protocol-tests.sh scripts/elf-tests.sh scripts/elf-load-tests.sh scripts/uefi-payload-tests.sh scripts/vmo-core-tests.sh scripts/vmo-syscall-tests.sh scripts/riscv-paging-tests.sh scripts/x86-paging-tests.sh scripts/job-accounting-tests.sh scripts/task-tests.sh scripts/scheduler-tests.sh scripts/boot-bundle-tests.sh scripts/build-init-bundle.sh scripts/initramfs.sh scripts/initramfs-tests.sh scripts/platform-tests.sh scripts/device-tests.sh scripts/iommu-tests.sh scripts/terminal-tests.sh scripts/console-tests.sh scripts/console-client-tests.sh scripts/irq-notification-tests.sh scripts/build-xhci-handoff.sh scripts/xhci-handoff-smoke.sh scripts/xhci-handoff-tests.sh scripts/build-iommu-probe.sh scripts/build-qemu-dma.sh scripts/iommu-smoke.sh scripts/amdvi-eligibility-tests.sh scripts/build-iommu-readiness.sh scripts/iommu-readiness-smoke.sh scripts/pci-readiness-tests.sh scripts/pci-config-tests.sh scripts/pci-config-mapping-tests.sh scripts/build-pci-config-probe.sh scripts/pci-config-probe-smoke.sh; do
             bash -n "$script"
           done
           bash scripts/smoke-log.sh --self-test
           bash scripts/xhci-handoff-smoke.sh --self-test
           bash scripts/iommu-smoke.sh --self-test
           bash scripts/iommu-readiness-smoke.sh --self-test
+          bash scripts/pci-config-probe-smoke.sh --self-test
 
       - name: Test hierarchical Job allocation accounting
         run: |
@@ -114,6 +120,7 @@ jobs:
           bash scripts/amdvi-eligibility-tests.sh
           bash scripts/pci-readiness-tests.sh
           bash scripts/pci-config-tests.sh
+          bash scripts/pci-config-mapping-tests.sh
           bash scripts/terminal-tests.sh
           bash scripts/console-tests.sh
           bash scripts/console-client-tests.sh
@@ -153,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [riscv, x86, iso, handoff, iommu, readiness]
+        suite: [riscv, x86, iso, handoff, iommu, readiness, pci-config]
     env:
       OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
       OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
@@ -184,6 +191,10 @@ jobs:
       - name: Smoke test (xHCI handoff diagnostic)
         if: matrix.suite == 'handoff'
         run: bash scripts/xhci-handoff-smoke.sh
+
+      - name: Smoke test (read-only PCI configuration comparison)
+        if: matrix.suite == 'pci-config'
+        run: bash scripts/pci-config-probe-smoke.sh
 
       - name: Smoke test (read-only IOMMU readiness)
         if: matrix.suite == 'readiness'

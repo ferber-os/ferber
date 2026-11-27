@@ -8,7 +8,9 @@ pub use acpi::AcpiSnapshot;
 #[path = "../../../shared/pci_resource.rs"]
 pub mod pci_resource;
 pub use pci_resource::ControllerResource;
-pub const BOOT_VERSION: u32 = 5;
+#[path = "../../../shared/pci_config_probe.rs"]
+pub mod pci_probe;
+pub const BOOT_VERSION: u32 = 6;
 pub const BOOT_DATA_BASE: u64 = 0xffff_fffe_0000_0000;
 pub const BOOT_INFO_VA: u64 = BOOT_DATA_BASE;
 pub const BOOT_REGIONS_VA: u64 = BOOT_DATA_BASE + 0x1_0000;
@@ -80,11 +82,14 @@ pub struct BootInfo {
     pub boot_payload: BootPayload,
     pub acpi: AcpiSnapshot,
     pub controller_resource: ControllerResource,
+    pub pci_probe: pci_probe::Record,
 }
 
 const _: () = assert!(core::mem::size_of::<MemoryRegion>() == 24);
 const _: () = assert!(core::mem::size_of::<Framebuffer>() == 40);
-const _: () = assert!(core::mem::size_of::<BootInfo>() == 232);
+const _: () = assert!(core::mem::size_of::<BootInfo>() == 2568);
+const _: () = assert!(core::mem::size_of::<BootInfo>() <= 4096);
+const _: () = assert!(core::mem::offset_of!(BootInfo, pci_probe) == 232);
 const _: () = assert!(core::mem::offset_of!(BootInfo, kernel_virtual_start) == 48);
 const _: () = assert!(core::mem::offset_of!(BootInfo, framebuffer) == 72);
 

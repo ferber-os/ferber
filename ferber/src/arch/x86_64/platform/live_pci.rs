@@ -8,7 +8,7 @@ use super::{
 };
 use alloc::vec::Vec;
 #[path = "../../../../../shared/pci_config_access.rs"]
-mod config_access;
+pub(super) mod config_access;
 #[derive(Clone, Copy, Debug)]
 pub struct ConfigFunction {
     pub function: Function,

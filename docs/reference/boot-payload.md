@@ -12,9 +12,9 @@ filename, an init payload is not a single ELF.
 This page defines the handoff, validation and source-memory lifetime. It supplies no
 authenticated-boot guarantee.
 
-## BootInfo v5 describes exact bytes and reserved backing
+## BootInfo v6 describes exact bytes and reserved backing
 
-BootInfo v5 is 232 bytes. Its 24-byte `BootPayload` descriptor contains three
+BootInfo v6 is 2568 bytes. Its 24-byte `BootPayload` descriptor contains three
 fixed-width `u64` fields in order: `physical_start`, `byte_len`, and `virtual_start`.
 `shared/boot_payload.rs` defines the shared descriptor and limits. All fields zero means
 absent; partially populated descriptors are invalid. A present file must have 1 byte
@@ -106,7 +106,7 @@ request/reply and rooted terminal waiting, rather than fixture exit/reclamation.
 
 ## Firmware discovery is independent of executable delivery
 
-BootInfo v5 retains the 32-byte optional ACPI snapshot descriptor introduced in v4. UEFI copies
+BootInfo v6 retains the 32-byte optional ACPI snapshot descriptor introduced in v4. UEFI copies
 validated discovery tables into owned, reserved memory before firmware exit.
 The snapshot has a separate supervisor RO/NX alias at `0xffff_fffe_0200_0000`,
 outside the boot-payload window. RISC-V supplies an absent descriptor.
@@ -114,14 +114,23 @@ outside the boot-payload window. RISC-V supplies an absent descriptor.
 The snapshot supports platform discovery; its presence does not activate
 interrupts, device assignment or DMA translation. Those console mechanisms
 remain under development. Existing init boots retain their interrupt-disabled
-execution contract. Loader and kernel must agree on BootInfo v5; older handoff
+execution contract. Loader and kernel must agree on BootInfo v6; older handoff
 versions are rejected rather than reinterpreted.
 
 
 ## Controller resource metadata is optional
 
-BootInfo v5 appends a 64-byte inline controller resource record to the previous
-168-byte structure. Diagnostic UEFI builds fill it from validated firmware BAR
+BootInfo v6 retains the 64-byte inline controller resource record introduced in v5
+at offset 168. Diagnostic UEFI builds fill it from validated firmware BAR
 metadata; normal builds and RISC-V provide an entirely zero record. It contains
 no firmware pointers and does not alter executable delivery. See the
 [xHCI handoff diagnostic](xhci-handoff.md) for the selection and reset contract.
+
+## Configuration observations carry no device authority
+
+BootInfo v6 appends a 2336-byte inline root-configuration diagnostic record at
+offset 232. The complete handoff remains within its existing 4 KiB boot page.
+Normal builds and RISC-V supply an entirely zero record. The optional probe
+records bounded reads and explicit failures; it contains no firmware pointers.
+Its independent record version does not change the boot-envelope or archive versions.
+See the [configuration comparison probe](pci-config-probe.md).

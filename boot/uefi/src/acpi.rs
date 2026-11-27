@@ -20,7 +20,7 @@ const ACPI2: uefi::Guid = uefi::Guid {
     data3: 0x11d3,
     data4: [0xbc, 0x22, 0, 0x80, 0xc7, 0x3c, 0x88, 0x81],
 };
-struct Map {
+pub(crate) struct Map {
     bytes: *mut u8,
     length: usize,
     stride: usize,
@@ -34,7 +34,7 @@ impl Drop for Map {
     }
 }
 impl Map {
-    unsafe fn read(&self, address: u64, length: usize) -> Result<&[u8], uefi::Status> {
+    pub(crate) unsafe fn read(&self, address: u64, length: usize) -> Result<&[u8], uefi::Status> {
         let end = address.checked_add(length as u64).ok_or(uefi::LOAD_ERROR)?;
         if address == 0 || end > 1u64 << 52 {
             return Err(uefi::LOAD_ERROR);
@@ -60,6 +60,34 @@ impl Map {
         }
         Ok(core::slice::from_raw_parts(address as *const u8, length))
     }
+    /// Require firmware-described MMIO and reject every overlapping RAM descriptor.
+    #[cfg(any(test, feature = "pci-config-probe"))]
+    pub(crate) unsafe fn mmio_page(&self, address: u64) -> Result<(), uefi::Status> {
+        let end = address.checked_add(4096).ok_or(uefi::LOAD_ERROR)?;
+        if address == 0 || address & 4095 != 0 {
+            return Err(uefi::LOAD_ERROR);
+        }
+        let mut covered = false;
+        for offset in (0..self.length).step_by(self.stride) {
+            let b = core::slice::from_raw_parts(self.bytes.add(offset), self.stride);
+            let kind = acpi::u32_at(b, 0).map_err(|_| uefi::LOAD_ERROR)?;
+            let base = acpi::u64_at(b, 8).map_err(|_| uefi::LOAD_ERROR)?;
+            let pages = acpi::u64_at(b, 24).map_err(|_| uefi::LOAD_ERROR)?;
+            let limit = pages
+                .checked_mul(4096)
+                .and_then(|n| base.checked_add(n))
+                .ok_or(uefi::LOAD_ERROR)?;
+            if matches!(kind, 1..=10 | 13..=15) && base < end && address < limit {
+                return Err(uefi::UNSUPPORTED);
+            }
+            covered |= matches!(kind, 11 | 12) && base <= address && end <= limit;
+        }
+        if covered {
+            Ok(())
+        } else {
+            Err(uefi::UNSUPPORTED)
+        }
+    }
     unsafe fn sdt(&self, address: u64) -> Result<&[u8], uefi::Status> {
         let h = self.read(address, 36)?;
         let length = acpi::u32_at(h, 4).map_err(|_| uefi::LOAD_ERROR)? as usize;
@@ -70,13 +98,16 @@ impl Map {
         acpi::sdt(b, b[..4].try_into().map_err(|_| uefi::LOAD_ERROR)?).map_err(|_| uefi::LOAD_ERROR)
     }
 }
-unsafe fn memory_map(services: *mut uefi::BootServices) -> Result<Map, uefi::Status> {
+pub(crate) unsafe fn memory_map(services: *mut uefi::BootServices) -> Result<Map, uefi::Status> {
     // Bounded map storage avoids a retry/allocator cycle during discovery.
     let capacity = 4096 * 128;
     let mut bytes = ptr::null_mut();
     let status = (*services).allocate_pool(capacity, &mut bytes);
     if status != uefi::SUCCESS {
         return Err(status);
+    }
+    if bytes.is_null() {
+        return Err(uefi::OUT_OF_RESOURCES);
     }
     let mut map = Map {
         bytes,
@@ -226,6 +257,93 @@ pub unsafe fn discover<'a>(
 mod tests {
     use super::*;
     use core::mem::ManuallyDrop;
+    #[test]
+    fn direct_mmio_needs_complete_coverage_without_ram_overlap() {
+        let mut descriptors = [0u8; 80];
+        descriptors[..4].copy_from_slice(&11u32.to_le_bytes());
+        descriptors[8..16].copy_from_slice(&0xf000_0000u64.to_le_bytes());
+        descriptors[24..32].copy_from_slice(&1u64.to_le_bytes());
+        let check = |descriptors: &mut [u8; 80], address| {
+            let map = ManuallyDrop::new(Map {
+                bytes: descriptors.as_mut_ptr(),
+                length: 80,
+                stride: 40,
+                services: ptr::null_mut(),
+            });
+            unsafe { map.mmio_page(address) }
+        };
+        assert!(check(&mut descriptors, 0xf000_0000).is_ok());
+        assert!(check(&mut descriptors, 0xf000_1000).is_err());
+        assert!(check(&mut descriptors, 0xf000_0001).is_err());
+        assert!(check(&mut descriptors, u64::MAX - 4095).is_err());
+        descriptors[40..44].copy_from_slice(&7u32.to_le_bytes());
+        descriptors[48..56].copy_from_slice(&0xf000_0800u64.to_le_bytes());
+        descriptors[64..72].copy_from_slice(&1u64.to_le_bytes());
+        assert!(check(&mut descriptors, 0xf000_0000).is_err());
+    }
+
+    std::thread_local! {
+        static MAP_TEST: std::cell::RefCell<(bool, uefi::Status, usize, std::vec::Vec<u8>)> =
+            const { std::cell::RefCell::new((false, 0, 0, std::vec::Vec::new())) };
+    }
+    extern "efiapi" fn map_allocate(_: u32, size: usize, out: *mut *mut u8) -> uefi::Status {
+        MAP_TEST.with(|state| {
+            let mut state = state.borrow_mut();
+            if !state.0 {
+                state.3.resize(size, 0);
+            }
+            unsafe {
+                *out = if state.0 {
+                    ptr::null_mut()
+                } else {
+                    state.3.as_mut_ptr()
+                };
+            }
+            uefi::SUCCESS
+        })
+    }
+    extern "efiapi" fn map_get(
+        size: *mut usize,
+        _: *mut u8,
+        _: *mut usize,
+        stride: *mut usize,
+        version: *mut u32,
+    ) -> uefi::Status {
+        MAP_TEST.with(|state| {
+            let state = state.borrow();
+            unsafe {
+                *size = 40;
+                *stride = 40;
+                *version = 1;
+            }
+            state.1
+        })
+    }
+    extern "efiapi" fn map_free(_: *mut u8) -> uefi::Status {
+        MAP_TEST.with(|state| state.borrow_mut().2 += 1);
+        uefi::SUCCESS
+    }
+    #[test]
+    fn map_allocation_is_retained_until_drop_and_freed_on_error() {
+        let mut services: uefi::BootServices = unsafe { core::mem::zeroed() };
+        services.functions[4] = map_get as *const () as usize;
+        services.functions[5] = map_allocate as *const () as usize;
+        services.functions[6] = map_free as *const () as usize;
+        for (null, status, expected_frees) in [
+            (false, uefi::SUCCESS, 1),
+            (false, uefi::LOAD_ERROR, 1),
+            (true, uefi::SUCCESS, 0),
+        ] {
+            MAP_TEST.with(|state| *state.borrow_mut() = (null, status, 0, std::vec::Vec::new()));
+            let result = unsafe { memory_map(&mut services) };
+            assert_eq!(result.is_ok(), !null && status == uefi::SUCCESS);
+            if result.is_ok() {
+                MAP_TEST.with(|state| assert_eq!(state.borrow().2, 0));
+            }
+            drop(result);
+            MAP_TEST.with(|state| assert_eq!(state.borrow().2, expected_frees));
+        }
+    }
     #[test]
     fn firmware_slices_require_a_covering_ram_descriptor() {
         let source = [42u8; 64];

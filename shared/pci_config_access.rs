@@ -11,6 +11,26 @@ fn address(base: usize, length: usize, offset: usize, width: usize) -> Option<us
 /// # Safety
 /// The range is live, supervisor-owned UC PCI configuration memory.
 #[inline(always)]
+pub unsafe fn read8(base: usize, length: usize, offset: usize) -> Option<u8> {
+    let address = address(base, length, offset, 1)?;
+    let value: u8;
+    core::arch::asm!("mov al, byte ptr [{address}]", address = in(reg) address,
+        out("al") value, options(nostack, preserves_flags));
+    Some(value)
+}
+/// # Safety
+/// The range is live, supervisor-owned UC PCI configuration memory.
+#[inline(always)]
+pub unsafe fn read16(base: usize, length: usize, offset: usize) -> Option<u16> {
+    let address = address(base, length, offset, 2)?;
+    let value: u16;
+    core::arch::asm!("mov ax, word ptr [{address}]", address = in(reg) address,
+        out("ax") value, options(nostack, preserves_flags));
+    Some(value)
+}
+/// # Safety
+/// The range is live, supervisor-owned UC PCI configuration memory.
+#[inline(always)]
 pub unsafe fn read32(base: usize, length: usize, offset: usize) -> Option<u32> {
     let address = address(base, length, offset, 4)?;
     let value: u32;

@@ -6,9 +6,15 @@ mod acpi;
 mod elf;
 mod paging;
 mod payload;
-#[cfg(feature = "xhci-handoff-probe")]
+#[cfg(any(feature = "xhci-handoff-probe", feature = "pci-config-probe"))]
 mod pci_resource;
+#[cfg(feature = "pci-config-probe")]
+mod pci_probe;
+#[cfg(feature = "pci-config-probe")]
+mod uc_probe;
 mod uefi;
+#[cfg(all(feature = "pci-config-probe", feature = "xhci-handoff-probe"))]
+compile_error!("the read-only PCI configuration probe must run alone");
 
 use abi::{BootInfo, Framebuffer, MemoryRegion};
 use core::{
@@ -304,6 +310,10 @@ unsafe fn boot(image: Handle, table: *mut SystemTable) -> Status {
     #[cfg(not(feature = "xhci-handoff-probe"))]
     let controller_resource = abi::ControllerResource::NONE;
     let boot_info = boot_page as *mut BootInfo;
+    #[cfg(feature = "pci-config-probe")]
+    let pci_probe = pci_probe::capture(services, acpi, &framebuffer);
+    #[cfg(not(feature = "pci-config-probe"))]
+    let pci_probe = abi::pci_probe::Record::NONE;
     ptr::write(
         boot_info,
         BootInfo {
@@ -322,6 +332,7 @@ unsafe fn boot(image: Handle, table: *mut SystemTable) -> Status {
             boot_payload,
             acpi,
             controller_resource,
+            pci_probe,
         },
     );
 

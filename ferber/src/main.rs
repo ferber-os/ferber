@@ -21,6 +21,8 @@ use core::panic::PanicInfo;
 
 #[cfg(all(feature = "qemu-dma-probe", feature = "xhci-handoff-probe"))]
 compile_error!("select either the QEMU DMA diagnostic or the xHCI handoff diagnostic");
+#[cfg(all(feature = "pci-config-probe", any(feature = "xhci-handoff-probe", feature = "qemu-dma-probe")))]
+compile_error!("the read-only PCI configuration probe must run alone");
 
 #[cfg(target_arch = "riscv64")]
 core::arch::global_asm!(include_str!("arch/riscv64/boot.S"));
@@ -46,13 +48,15 @@ pub unsafe extern "C" fn kernel_main(boot_info: *const boot_info::BootInfo) -> !
     arch::init(info);
     kernel_start("x86-64", || {
         let memory = kernel::memory::init_from_boot_info(info);
+        #[cfg(feature = "pci-config-probe")]
+        { let _ = memory; unsafe { arch::x86_64::platform::config_probe::run(info) } }
         #[cfg(feature = "qemu-dma-probe")]
         { let _ = memory; unsafe { arch::x86_64::platform::dma_probe::run(info) } }
         #[cfg(feature = "iommu-readiness-probe")]
         { let _ = memory; unsafe { arch::x86_64::platform::readiness_probe::run(info) } }
         #[cfg(all(feature = "xhci-handoff-probe", not(feature = "iommu-readiness-probe")))]
         { let _ = memory; unsafe { arch::x86_64::platform::handoff_probe::run(info) } }
-        #[cfg(not(any(feature = "xhci-handoff-probe", feature = "qemu-dma-probe")))]
+        #[cfg(not(any(feature = "xhci-handoff-probe", feature = "qemu-dma-probe", feature = "pci-config-probe")))]
         { memory }
     })
 }

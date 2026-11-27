@@ -11,6 +11,7 @@ repository = "https://github.com/notvcto/ferber"
 bitflags = { version = "2.6", default-features = false }
 
 [features]
+pci-config-probe = []
 # Emulator-only diagnostic port; ordinary hardware builds disable it.
 qemu-debug-port = []
 xhci-handoff-probe = []

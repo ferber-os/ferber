@@ -11,6 +11,12 @@ mod payload;
 mod uefi;
 #[path = "../boot/uefi/src/pci_resource.rs"]
 mod pci_resource_capture;
+use pci_resource_capture as pci_resource;
+use acpi_snapshot as acpi;
+#[path = "../boot/uefi/src/pci_probe.rs"]
+mod pci_probe;
+#[path = "../boot/uefi/src/uc_probe.rs"]
+mod uc_probe;
 const PAGE_SIZE: u64 = 4096;
 struct Segment {
     start: u64,

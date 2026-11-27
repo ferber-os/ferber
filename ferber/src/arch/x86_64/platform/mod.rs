@@ -67,6 +67,8 @@ pub mod live_pci;
 pub mod hpet;
 pub mod iommu;
 pub mod xhci;
+#[cfg(feature = "pci-config-probe")]
+pub mod config_probe;
 
 #[cfg(feature = "xhci-handoff-probe")]
 pub mod handoff_probe;

@@ -14,5 +14,6 @@ codegen-units = 1
 
 
 [features]
+pci-config-probe = []
 xhci-handoff-probe = []
 xhci-target-msi = ["xhci-handoff-probe"]

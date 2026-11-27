@@ -193,7 +193,7 @@ pub fn init(fb: &Framebuffer) {
     });
 }
 
-#[cfg(feature = "iommu-readiness-probe")]
+#[cfg(any(feature = "iommu-readiness-probe", feature = "pci-config-probe"))]
 pub fn begin_readiness_summary() {
     CONSOLE.with(|console| console.clear());
 }

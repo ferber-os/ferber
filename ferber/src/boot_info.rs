@@ -14,7 +14,9 @@ pub use acpi::AcpiSnapshot;
 pub mod pci_resource;
 pub use pci_resource::ControllerResource;
 
-pub const BOOT_INFO_VERSION: u32 = 5;
+#[path = "../../shared/pci_config_probe.rs"]
+pub mod pci_probe;
+pub const BOOT_INFO_VERSION: u32 = 6;
 #[cfg(target_arch = "x86_64")]
 pub const BOOT_DATA_BASE: u64 = 0xffff_fffe_0000_0000;
 #[cfg(target_arch = "x86_64")]
@@ -126,6 +128,7 @@ pub struct BootInfo {
     pub boot_payload: BootPayload,
     pub acpi: AcpiSnapshot,
     pub controller_resource: ControllerResource,
+    pub pci_probe: pci_probe::Record,
 }
 
 impl BootInfo {
@@ -153,6 +156,7 @@ impl BootInfo {
             boot_payload: BootPayload::NONE,
             acpi: AcpiSnapshot::NONE,
             controller_resource: ControllerResource::NONE,
+            pci_probe: pci_probe::Record::NONE,
         }
     }
 
@@ -168,6 +172,7 @@ impl BootInfo {
         self.controller_resource
             .validate()
             .map_err(|_| "invalid controller resource")?;
+        if !self.pci_probe.validate() { return Err("invalid PCI probe record"); }
         if self.memory_region_count == 0 || self.memory_region_count > 4096 {
             return Err("invalid boot memory map count");
         }
@@ -294,7 +299,9 @@ impl BootInfo {
 
 const _: () = assert!(core::mem::size_of::<MemoryRegion>() == 24);
 const _: () = assert!(core::mem::size_of::<Framebuffer>() == 40);
-const _: () = assert!(core::mem::size_of::<BootInfo>() == 232);
+const _: () = assert!(core::mem::size_of::<BootInfo>() == 2568);
+const _: () = assert!(core::mem::size_of::<BootInfo>() <= 4096);
+const _: () = assert!(core::mem::offset_of!(BootInfo, pci_probe) == 232);
 const _: () = assert!(core::mem::offset_of!(BootInfo, kernel_virtual_start) == 48);
 const _: () = assert!(core::mem::offset_of!(BootInfo, framebuffer) == 72);
 
